@@ -106,7 +106,7 @@ internal static class NativeFileOperations
         }
         if (OperatingSystem.IsLinux())
         {
-            if (RenameAt2(-100, source, -100, destination, 1) == 0) return;
+            if (RenameNoReplace(source, destination) == 0) return;
             error = Marshal.GetLastPInvokeError();
         }
         else if (OperatingSystem.IsMacOS())
@@ -120,6 +120,25 @@ internal static class NativeFileOperations
             18 => "cross_volume_unsupported", 17 => "destination_already_exists",
             1 or 13 => "access_denied", 38 or 95 => "capability_unavailable", _ => "io_failure"
         });
+    }
+
+    private static int RenameNoReplace(string source, string destination)
+    {
+        const int currentDirectory = -100; // AT_FDCWD
+        const uint noReplace = 1; // RENAME_NOREPLACE
+        try
+        {
+            return RenameAt2(currentDirectory, source, currentDirectory, destination, noReplace);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Alpine's musl lacks the wrapper. Use the same atomic kernel operation
+            // on linux-musl-x64. Syscall numbers are architecture-specific.
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new NativeFileOperationException("capability_unavailable");
+            const int renameAt2X64 = 316;
+            return (int)RenameAt2Syscall(renameAt2X64, currentDirectory, source, currentDirectory, destination, noReplace);
+        }
     }
 
     internal static void DeleteTree(string path, CancellationToken cancellationToken, Action<long> progress,
@@ -207,6 +226,8 @@ internal static class NativeFileOperations
     private static extern int MakeDirectory(string path, uint mode);
     [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
     private static extern int RenameAt2(int oldDirectory, string source, int newDirectory, string destination, uint flags);
+    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static extern nint RenameAt2Syscall(nint number, nint oldDirectory, string source, nint newDirectory, string destination, nuint flags);
     [DllImport("libSystem.B.dylib", EntryPoint = "renamex_np", SetLastError = true)]
     private static extern int RenameExclusive(string source, string destination, uint flags);
 }

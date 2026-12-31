@@ -9,9 +9,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NetRatel.API.Gateway;
 using NetRatel.API.Services;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.FileSystem;
 using NetRatel.Shared.Contracts.Sensors;
 using Xunit;
 
@@ -27,13 +29,19 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
 
     [Fact]
     public Task FreshAlpineServiceEnrollsOnceAndRejoinsAfterServiceAndContainerRestart() =>
-        ExercisePublishedClientAsync(expectSensors: true);
+        ExercisePublishedClientAsync(Scenario.Sensors);
 
     [Fact]
     public Task PreSensorClientKeepsPresenceWithoutAdvertisingProbes() =>
-        ExercisePublishedClientAsync(expectSensors: false);
+        ExercisePublishedClientAsync(Scenario.Legacy);
 
-    private async Task ExercisePublishedClientAsync(bool expectSensors)
+    [Fact]
+    public Task EnrolledAlpineClientMovesFilesWithoutReplacingExistingDestinations() =>
+        ExercisePublishedClientAsync(Scenario.FileMove);
+
+    private enum Scenario { Sensors, Legacy, FileMove }
+
+    private async Task ExercisePublishedClientAsync(Scenario scenario)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(6));
@@ -146,7 +154,13 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                 Assert.StartsWith(version, first.AgentVersion);
                 Assert.True(await db.AgentTokenEvents.AsNoTracking().AnyAsync(row => row.TenantId == tenant.Id &&
                     row.AgentId == first.Client.AgentId && row.EventType == "TokenIssued", ct));
-                if (expectSensors)
+                if (scenario == Scenario.FileMove)
+                {
+                    var files = scope.ServiceProvider.GetRequiredService<IAgentFileGatewaySessionRegistry>();
+                    await VerifyFileMoveAsync(admin, container, first, files, ct);
+                    return;
+                }
+                if (scenario == Scenario.Sensors)
                 {
                     using var sensorDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     sensorDeadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -162,7 +176,7 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                 await Docker(["exec", container, "openrc", "default"], ct);
                 var booted = await ConnectedAfter(restarted.ConnectionEpoch!.Value);
                 Assert.Equal(first.Client, booted.Client);
-                if (!expectSensors)
+                if (scenario == Scenario.Legacy)
                 {
                     var route = $"/api/v2/tenants/{tenant.Id}/sensors/clients?search={first.Client.AgentId:D}";
                     var legacy = Assert.Single((await admin.GetFromJsonAsync<SensorClientOption[]>(route, ct))!);
@@ -176,6 +190,41 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
             finally { await Docker(["stop", "-t", "3", container], CancellationToken.None); }
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static async Task VerifyFileMoveAsync(HttpClient admin, string container, ClientPresenceSnapshot presence,
+        IAgentFileGatewaySessionRegistry files, CancellationToken ct)
+    {
+        var client = presence.Client;
+        var route = $"/api/v2/agents/{client.TenantId}/{client.AgentId:D}/filesystem";
+        // Presence and the file gateway register independently. Wait for the enrolled epoch before dispatch.
+        using var ready = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ready.CancelAfter(TimeSpan.FromSeconds(30));
+        using var interval = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        var enrolledEpoch = checked((ulong)presence.ConnectionEpoch!.Value);
+        GatewayFileGatewayAvailability? session;
+        while ((session = files.GetAvailability(client)) is null || session.ConnectionEpoch != enrolledEpoch)
+            await interval.WaitForNextTickAsync(ready.Token);
+        Assert.Contains("file-move-entry-v1", session.NegotiatedCapabilities);
+
+        const string source = "/tmp/source.txt";
+        const string destination = "/tmp/destination.txt";
+        await Docker(["exec", container, "sh", "-ec", "printf original > /tmp/source.txt"], ct);
+        admin.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        var move = new GatewayFileSystemMutationRequest("move", [new(source, destination)]);
+        using var moved = await admin.PostAsJsonAsync(route + "/entries", move, ct);
+        moved.EnsureSuccessStatusCode();
+        var result = Assert.Single((await moved.Content.ReadFromJsonAsync<GatewayFileSystemMutationResponse>(ct))!.Items);
+        Assert.Equal("completed", result.Outcome);
+        Assert.Equal(1, result.AffectedEntries);
+        await Docker(["exec", container, "sh", "-ec", "test ! -e /tmp/source.txt && printf second > /tmp/source.txt"], ct);
+        using var refused = await admin.PostAsJsonAsync(route + "/entries", move, ct);
+        refused.EnsureSuccessStatusCode();
+        var collision = Assert.Single((await refused.Content.ReadFromJsonAsync<GatewayFileSystemMutationResponse>(ct))!.Items);
+        Assert.Equal("failed", collision.Outcome);
+        Assert.Equal("destination_already_exists", collision.Code);
+        Assert.Equal("original", await Docker(["exec", container, "cat", destination], ct));
+        Assert.Equal("second", await Docker(["exec", container, "cat", source], ct));
     }
 
     private static string Required(string name) =>
