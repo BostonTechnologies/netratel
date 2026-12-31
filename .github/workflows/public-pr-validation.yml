@@ -103,6 +103,11 @@ jobs:
         run: dotnet restore NetRatel.sln -p:NuGetAudit=true -p:NuGetAuditMode=all '-p:WarningsAsErrors=NU1900%3BNU1901%3BNU1902%3BNU1903%3BNU1904%3BNU1905'
       - name: Build Release solution
         run: dotnet build NetRatel.sln --configuration Release --no-restore
+      - name: Verify Akka package alignment and wire contracts
+        run: |
+          python3 tools/ci/verify-akka-packages.py
+          dotnet tool restore
+          dotnet akka-wire check src/NetRatel/NetRatel.Akka/NetRatel.Akka.csproj --all
       - name: Prepare fast regression containers
         run: bash tools/ci/prepare-fast-test-containers.sh
       - name: Run fast regressions (Core, Components)

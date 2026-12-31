@@ -168,6 +168,8 @@ are conservatively masked on inspection without re-execution. See the
 
 ## 6. Restart, upgrade, and troubleshoot
 
+For clustered installations moving from Akka.NET 1.5 to 1.6, follow the [coordinated API restart and rollback procedure](../operations/cluster.md#upgrading-an-akka-cluster) before replacing any API replica.
+
 For an ordinary restart, run:
 
 ```sh

@@ -56,6 +56,29 @@ public sealed class RemoteSupportV3CaptureStreamTests
     }
 
     [Fact]
+    public async Task CancellationAbortsCaptureWhileWaitingForCredit()
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = new CancellationTokenSource();
+        using var pipe = new MemoryStream();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var credit = new TaskCompletionSource<RemoteSupportV3RenderCredit?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var capture = RemoteSupportV3MediaClient.RunCaptureStreamAsync(1, pipe, () => true,
+            () => { waiting.SetResult(); return credit.Task; }, RejectFrame, stop.Token);
+        try
+        {
+            await waiting.Task.WaitAsync(budget.Token);
+            await stop.CancelAsync();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => capture.WaitAsync(budget.Token));
+            Assert.Equal(stop.Token, error.CancellationToken);
+        }
+        finally
+        {
+            credit.TrySetResult(null);
+        }
+    }
+
+    [Fact]
     public async Task CreditTransportFailurePreservesTheGrpcStatus()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

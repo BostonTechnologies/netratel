@@ -3,7 +3,6 @@ using NetRatel.Akka.Observability;
 using NetRatel.Application.Monitoring;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
-using Akka.Cluster.Sharding;
 using Akka.Hosting;
 using Akka.Remote.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,6 +75,10 @@ public static class NetRatelAkkaActorRegistration
             var connectionEpochs = presenceMode == PresenceAuthorityMode.Durable ? serviceProvider.GetRequiredService<IClientConnectionEpochStore>() : null;
             var timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
             akka
+                .WithStrictSerialization()
+                // Keep the classic built-in bindings independent of the generated application protocol.
+                .WithSerializationV2(false)
+                .WithCustomSerializer<RemoteSupportSerializer>()
                 .WithActorSystemLivenessCheck();
 
             if (options.Cluster.IsClustered)
@@ -86,7 +89,8 @@ public static class NetRatelAkkaActorRegistration
                     {
                         Roles = [cluster.Role],
                         SeedNodes = cluster.SeedNodes
-                    });
+                    })
+                    .WithAkkaClusterReadinessCheck();
             }
 
             akka
@@ -132,8 +136,7 @@ public static class NetRatelAkkaActorRegistration
                         var props = RemoteSupportSessionActor.V3Props(remoteSupportV3Store,
                             remoteSupportV3Policy, options.AskTimeout, options.Cluster.IsClustered);
                         var shard = options.Cluster.IsClustered
-                            ? ClusterSharding.Get(system).Start(RemoteSupportV3MessageExtractor.RegionName,
-                                props, ClusterShardingSettings.Create(system), new RemoteSupportV3MessageExtractor())
+                            ? RemoteSupportV3MessageExtractor.StartRegion(system, props)
                             : null;
                         registry.Register<RemoteSupportV3Region>(system.ActorOf(
                             RemoteSupportSessionRouterActor.V3Props(shard, props), "remote-support-v3-lifecycle"));

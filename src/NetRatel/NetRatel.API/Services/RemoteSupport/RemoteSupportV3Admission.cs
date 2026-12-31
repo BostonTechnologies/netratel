@@ -41,8 +41,17 @@ internal sealed class RemoteSupportV3Admission(
     ActorSystem? actorSystem = null,
     RemoteSupportV3ReplicaPeers? peers = null)
 {
-    public bool TopologySupported => peers is not null || akkaOptions?.Cluster.IsClustered != true ||
-        actorSystem is not null && Cluster.Get(actorSystem).State.Members.Count == 1;
+    public bool TopologySupported
+    {
+        get
+        {
+            if (akkaOptions?.Cluster.IsClustered != true) return true;
+            if (actorSystem is null) return false;
+            var cluster = Cluster.Get(actorSystem);
+            return cluster.SelfMember.Status == MemberStatus.Up &&
+                (peers is not null || cluster.State.Members.Count == 1);
+        }
+    }
 
     public async Task<bool> AllowsViewAsync(ClientKey client, CancellationToken ct) =>
         await PolicyBlockerAsync(client, ct).ConfigureAwait(false) is null;

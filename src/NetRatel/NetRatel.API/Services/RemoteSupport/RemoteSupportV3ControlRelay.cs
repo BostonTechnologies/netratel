@@ -89,7 +89,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             RemoteSupportV3Diagnostics.InputOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", closeReason));
         }
         catch (Exception error) when (error is IOException or WebSocketException or OperationCanceledException or
-            Grpc.Core.RpcException or TimeoutException)
+            Grpc.Core.RpcException or TimeoutException or global::Akka.Remote.RemoteException)
         {
             closeStatus = WebSocketCloseStatus.InternalServerError;
             closeReason = agent is null ? "input_relay_unavailable" : AgentEndReason(agent, "input_relay_unavailable");

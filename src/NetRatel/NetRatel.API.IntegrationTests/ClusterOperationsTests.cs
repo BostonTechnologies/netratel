@@ -96,15 +96,22 @@ public sealed class ClusterOperationsTests(ApiFactory factory)
         using var client = await a.CreateLocalAdministratorClientAsync();
         using var b = Replica(FreePort());
         _ = b.Server;
-        await ObserveAsync(2);
-        using (var c = Replica(FreePort()))
+        var original = await ObserveAsync(2);
+        var port = FreePort();
+        ReplicaSample previous;
+        using (var c = Replica(port))
         {
             _ = c.Server;
-            await ObserveAsync(3);
+            var joined = await ObserveAsync(3);
+            previous = Assert.Single(joined.Replicas, r => original.Members.All(m => m.Id != r.Id));
         }
         await ObserveAsync(2);
+        using var replacement = Replica(port);
+        _ = replacement.Server;
+        var restarted = await ObserveAsync(3, previous);
+        Assert.Single(restarted.Members, m => m.Id == previous.Id);
 
-        async Task ObserveAsync(int expected)
+        async Task<ClusterSnapshot> ObserveAsync(int expected, ReplicaSample? retired = null)
         {
             ClusterSnapshot? current = null;
             using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(1500));
@@ -116,16 +123,18 @@ public sealed class ClusterOperationsTests(ApiFactory factory)
                     response.EnsureSuccessStatusCode();
                     current = await response.Content.ReadFromJsonAsync<ClusterSnapshot>(deadline.Token);
                     if (current!.Members.Length == expected && current.Members.All(m => m.Status == "Up" && !m.Unreachable &&
-                        current.Replicas.Any(r => r.Id == m.Id && r.Fresh(current.At) && r.DatabaseConnected && r.Cpu.HasValue)))
+                        current.Replicas.Any(r => r.Id == m.Id && r.Fresh(current.At) && r.DatabaseConnected && r.Cpu.HasValue &&
+                            r.Ready == true && r.Incarnation != retired?.Incarnation)))
                     {
                         Assert.Single(current.Members.Where(m => m.Leader));
                         Assert.NotNull(current.Database);
-                        return;
+                        return current;
                     }
                 }
                 await poll.WaitForNextTickAsync(deadline.Token);
             }
-            Assert.Fail($"Expected {expected} up, got {current?.Members.Length} members and {current?.Replicas.Length} samples");
+            throw new Xunit.Sdk.XunitException(
+                $"Expected {expected} ready members, got {current?.Members.Length} members and {current?.Replicas.Length} samples");
         }
     }
 }
