@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Secrets;
 using Xunit;
@@ -64,6 +65,56 @@ public sealed class CredentialProfileTargetHttpTests(ApiFactory factory)
         var saved = (await save.Content.ReadFromJsonAsync<CredentialProfile>(ct))!;
         Assert.Null(saved.Scope.AccountId);
         Assert.Equal(windows.Id, Assert.Single(saved.Scope.AgentIds));
+    }
+
+    [Fact]
+    public async Task Profile_removal_rechecks_saved_job_after_preview_without_disclosing_its_name()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory,
+            [NetRatelPermissions.CredentialProfileManagement], [NetRatelPermissions.SecretBrowse], ct: ct);
+        await using var scope = authority.Host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var linux = Client(authority.TenantId, "profile-test", "Linux");
+        db.Agents.Add(linux);
+        await db.SaveChangesAsync(ct);
+
+        var client = authority.LocalAccount;
+        client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        var vault = $"/api/v1/tenants/{authority.TenantId}/secret-vault";
+        using var created = await client.PostAsJsonAsync(vault + "/profiles",
+            new SaveCredentialProfileRequest("Saved account", ExecutionIdentityMode.UnixPrivilegedLocal, "fixture",
+                null, null, null, new([linux.Id], null, true, false), null), ct);
+        created.EnsureSuccessStatusCode();
+        var profile = (await created.Content.ReadFromJsonAsync<CredentialProfile>(ct))!;
+        var request = new VaultRemovalRequest(VaultRemovalKind.CredentialProfile, profile.Id, profile.Revision);
+        using var preview = await client.PostAsJsonAsync(vault + "/removals/preview", request, ct);
+        preview.EnsureSuccessStatusCode();
+        var plan = (await preview.Content.ReadFromJsonAsync<VaultRemovalPreview>(ct))!;
+
+        const string name = "Internal payroll fixture";
+        var jobs = new JobDefinitionService(db);
+        var job = await jobs.CreateAsync(new(name, "/", null, authority.TenantId, "", AgentId: linux.Id)
+        {
+            ExecutionPolicy = new JobExecutionPolicy { RunAs = new(profile.Mode, profile.Id, OverrideClientDefault: false) }
+        }, ct);
+        using var blocked = await client.PostAsJsonAsync(vault + "/removals/preview", request, ct);
+        await AssertConflictAsync(blocked);
+        using var confirmation = await client.PostAsJsonAsync(vault + "/removals/confirm",
+            new ConfirmVaultRemovalRequest(request, plan.ConfirmationToken), ct);
+        await AssertConflictAsync(confirmation);
+        var remaining = await client.GetFromJsonAsync<CredentialProfile[]>(vault + "/profiles", ct);
+        Assert.Equal(profile.Id, Assert.Single(remaining!).Id);
+        Assert.Equal(profile.Id, (await jobs.GetAsync(job.Id, ct))!.ExecutionPolicy!.RunAs!.CredentialProfileId);
+
+        async Task AssertConflictAsync(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            var error = (await response.Content.ReadFromJsonAsync<SecretVaultError>(ct))!;
+            Assert.Equal("InUse", error.Code);
+            Assert.Contains("Job", error.Message);
+            Assert.DoesNotContain(name, error.Message);
+        }
     }
 
     private static Agent Client(int tenantId, string hostname, string os) => new()

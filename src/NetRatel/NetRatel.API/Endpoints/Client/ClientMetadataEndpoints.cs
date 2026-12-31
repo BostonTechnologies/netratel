@@ -68,6 +68,8 @@ public static class ClientMetadataEndpoints
             try
             {
                 var selection = normalized.ExecutionDefaults!;
+                if (selection.JobProfileId.HasValue || selection.TerminalProfileId.HasValue)
+                    await CredentialProfileBindingLock.AcquireAsync(db, tenantId, cancellationToken);
                 if (selection.JobProfileId is { } job && job != agent.DefaultJobCredentialProfileId)
                     await accounts.GetEligibleAsync(agent, job, false, cancellationToken);
                 if (selection.TerminalProfileId is { } terminal && terminal != agent.DefaultTerminalCredentialProfileId)

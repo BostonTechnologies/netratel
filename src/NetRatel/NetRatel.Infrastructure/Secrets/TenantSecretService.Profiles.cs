@@ -64,12 +64,16 @@ internal sealed partial class TenantSecretService
         return Project(row);
     }
 
+    public Task EnsureProfileRemovableAsync(int tenantId, Guid profileId, CancellationToken ct) =>
+        SecretConsumerQuery.RequireUnusedProfileAsync(db, tenantId, profileId, ct);
+
     public async Task DeleteProfileAsync(int tenantId, Guid profileId, long expectedRevision, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await SecretConsumerQuery.LockTenantAsync(db, tenantId, ct);
         var row = await GetProfileRecordAsync(tenantId, profileId, ct);
         CheckRevision(row.Revision, expectedRevision);
+        await EnsureProfileRemovableAsync(tenantId, profileId, ct);
         db.CredentialProfiles.Remove(row);
         await SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

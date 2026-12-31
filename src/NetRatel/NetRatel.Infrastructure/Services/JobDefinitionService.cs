@@ -56,6 +56,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         ValidateTargetReplacement(command.Target, command.AgentId, command.ExecutionPolicy);
         await using var transaction = await JobDefinitionMutationFence.BeginAsync(_db, ct);
         await JobTargetDefinitionGuard.RequireAsync(_db, command.TenantId, command.Target, ct);
+        await RequireProfileAsync(command.TenantId, command.ExecutionPolicy, ct);
         JobTargetScheduleValidation.RequireComplete(command.Target, command.OptionsJson, []);
         var now = DateTimeOffset.UtcNow;
         var job = new JobDefinition
@@ -92,6 +93,8 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         }
 
         ValidateTargetReplacement(command.Target, command.AgentId, command.ExecutionPolicy);
+        if (command.ExecutionPolicy is not null || command.TenantId.HasValue && command.TenantId != job.TenantId)
+            await RequireProfileAsync(command.TenantId ?? job.TenantId, command.ExecutionPolicy ?? ReadExecutionPolicy(job.ExecutionPolicyJson), ct);
         var effectiveTarget = command.Target ?? (command.AgentId.HasValue ? null : ReadTarget(job.TargetJson));
         await JobTargetDefinitionGuard.RequireAsync(_db, command.TenantId ?? job.TenantId, effectiveTarget, ct);
         var parameterDefaults = await _db.JobParameters.AsNoTracking().Where(x => x.JobId == job.Id)
@@ -570,6 +573,19 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         var defaults = parameters.Select(x => new KeyValuePair<string, string?>(x.Name, x.DefaultValue)).ToList();
         if (name is not null) defaults.Add(new(name, defaultValue));
         JobTargetScheduleValidation.RequireComplete(ReadTarget(job.TargetJson), job.OptionsJson, defaults);
+    }
+
+    private async Task RequireProfileAsync(int? tenantId, JobExecutionPolicy? policy, CancellationToken ct)
+    {
+        if (policy?.RunAs?.CredentialProfileId is not { } profileId) return;
+        if (tenantId is { } tenant)
+        {
+            await CredentialProfileBindingLock.AcquireAsync(_db, tenant, ct);
+            if (await _db.CredentialProfiles.AsNoTracking().AnyAsync(profile =>
+                    profile.TenantId == tenant && profile.Id == profileId, ct)) return;
+        }
+        throw new JobTargetValidationException("job_profile_unavailable",
+            "The saved Run as profile is no longer available. Choose a current profile.", 409);
     }
 
     private static void ValidateTargetReplacement(JobTargetDefinition? target, Guid? agentId, JobExecutionPolicy? executionPolicy)

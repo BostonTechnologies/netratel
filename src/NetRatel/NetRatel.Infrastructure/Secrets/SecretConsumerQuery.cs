@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.Application.Secrets;
+using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Infrastructure.Persistence;
 using static NetRatel.Infrastructure.Secrets.SecretProviderValidation;
 
@@ -13,6 +16,28 @@ internal static class SecretConsumerQuery
             """).SingleOrDefaultAsync(ct);
         if (locked == 0 && requireTenant)
             throw Missing();
+    }
+
+    public static async Task RequireUnusedProfileAsync(OrchestratorDbContext db, int tenantId, Guid profileId, CancellationToken ct)
+    {
+        // Definition reads respect retirement. A dormant Job or a fallback account
+        // is still a consumer, even before its first run. Keep Job and client
+        // identifiers out of errors returned to a vault-only administrator.
+        var key = profileId.ToString("D");
+        var policies = db.Jobs.AsNoTracking()
+            .Where(job => job.TenantId == tenantId && job.ExecutionPolicyJson != null && job.ExecutionPolicyJson.Contains(key))
+            .Select(job => job.ExecutionPolicyJson!).AsAsyncEnumerable();
+        await foreach (var json in policies.WithCancellation(ct))
+        {
+            if (JsonSerializer.Deserialize(json, JobTargetJsonContext.Default.JobExecutionPolicy)?.RunAs?.CredentialProfileId == profileId)
+                throw new SecretProviderException(SecretProviderFailure.InUse,
+                    "A saved Job uses this profile. Change its Run as setting before removing the profile.");
+        }
+
+        if (await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == tenantId &&
+                (agent.DefaultJobCredentialProfileId == profileId || agent.DefaultTerminalCredentialProfileId == profileId), ct))
+            throw new SecretProviderException(SecretProviderFailure.InUse,
+                "A client uses this profile as a Job or Terminal default. Change the default before removing the profile.");
     }
 
     public static async Task<bool> HasConsumersAsync(OrchestratorDbContext db, int tenantId, Guid connectionId, string? locator,
