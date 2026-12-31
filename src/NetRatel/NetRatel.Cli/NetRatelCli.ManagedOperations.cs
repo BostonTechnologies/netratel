@@ -3,6 +3,7 @@ using System.CommandLine.Invocation;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using NetRatel.AgentClient;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Shared.Operations;
 
@@ -205,9 +206,32 @@ internal static partial class NetRatelCli
             if (saveTo is not null && context.ParseResult.GetValueForOption(saveTo) is { } destination)
                 await DownloadClientReleaseAsync(runtime, globals, context, route, payload, destination).ConfigureAwait(false);
             else
-                await SendAsync(runtime, globals, context, HttpMethod.Post, route, payload).ConfigureAwait(false);
+            {
+                try
+                {
+                    await SendAsync(runtime, globals, context, HttpMethod.Post, route, payload).ConfigureAwait(false);
+                }
+                catch (CliRemoteException error) when (error.StatusCode == 400 &&
+                    (descriptor.Tool is "netratel_scripts" or "netratel_job_targets" ||
+                     descriptor.Tool == "netratel_jobs" && descriptor.Operation.StartsWith("definition_", StringComparison.Ordinal)))
+                {
+                    throw DefinitionInputError(error);
+                }
+            }
         });
         return command;
+    }
+
+    private static CliRemoteException DefinitionInputError(CliRemoteException error)
+    {
+        var code = AgentClientRemoteError.ExtractSafeCode(error.ResponseBody);
+        var validation = AgentClientRemoteError.ExtractDefinitionValidation(error.ResponseBody, code);
+        if (code is not ("script_invalid" or "job_invalid" or "definition_invalid")) code = validation?.Code;
+        var correlationId = AgentClientRemoteError.ExtractSafeCorrelationId(error.ResponseBody);
+        // Keep the existing serialized responseBody contract. Never echo arbitrary problem details.
+        var message = validation is null ? error.Message : $"{validation.Field} ({validation.Code}) {validation.Remediation}";
+        var body = JsonSerializer.Serialize(new { code, correlationId, validation }, JsonOptions);
+        return new CliRemoteException(error.Code, message, error.StatusCode, body);
     }
 
     private static JsonNode ServiceActionData(CliInvocationContext context, ClientServiceControlAction action,

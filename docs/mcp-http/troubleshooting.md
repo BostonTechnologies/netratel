@@ -114,6 +114,8 @@ Use the [reviewed admission workflow](local-credential-mode.md#reviewed-admissio
 
 For `script_invalid` and `job_invalid`, inspect the response summary and `failure.definitionValidation` for the field, code and remediation. For `script_policy_size_required`, review the matched policy's `maxScriptBytes` with its administrator. A missing or zero bound denies the script before content validation. Changing the shell alias cannot supply this grant.
 
+When adding or editing a Job parameter, `job_parameter_type_invalid` points to `parameter.type`. Check `parameter.optionsJson` for a missing or empty choice list and `parameter.default` for a value that does not match the selected type. Do not send an inline default with a secret reference. See the [CLI and MCP authoring guide](../integrations/CLI_AND_MCP.md) for supported types. A rejected preview does not change the saved revision.
+
 ## Compound job execution and classification-bound policy changes
 
 A local `netratel_job_runs/start` assertion remains Execute-only. Starting a job

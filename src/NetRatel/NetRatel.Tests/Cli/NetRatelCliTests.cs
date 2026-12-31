@@ -222,6 +222,41 @@ public sealed partial class NetRatelCliTests
             ["list", "result", "recent", "get", "logs", "logs-by-request"]);
     }
 
+    [Theory]
+    [InlineData("script_hash_mismatch", true)]
+    [InlineData("unknown", false)]
+    public async Task SourceValidation_UsesKnownCorrectionsAndOmitsRawDetails(string issue, bool recognized)
+    {
+        var errors = new StringWriter();
+        var code = await RunCliAsync(["scripts", "tenant-validate", "--tenant-id", "7", "--body",
+            """{"content":"printf fixture","scriptType":"Bash"}"""], request =>
+        {
+            if (request.RequestUri!.Host == "auth.example")
+                return Task.FromResult(Json(HttpStatusCode.OK, """{"access_token":"minted-token"}"""));
+            return Task.FromResult(Json(HttpStatusCode.BadRequest, JsonSerializer.Serialize(new
+            {
+                code = "script_invalid", correlationId = "fixture-42", detail = "upstream-only",
+                validation = new { code = issue, field = "upstream-only", remediation = "upstream-only" }
+            })));
+        }, errors: errors);
+
+        code.Should().Be(CliExitCodes.RemoteError);
+        errors.ToString().Should().NotContain("upstream-only");
+        using var output = JsonDocument.Parse(errors.ToString());
+        var error = output.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().Should().Be("api_request_failed");
+        using var body = JsonDocument.Parse(error.GetProperty("responseBody").GetString()!);
+        body.RootElement.GetProperty("correlationId").GetString().Should().Be("fixture-42");
+        var validation = body.RootElement.GetProperty("validation");
+        if (recognized)
+        {
+            validation.GetProperty("field").GetString().Should().Be("contentHash");
+            error.GetProperty("message").GetString().Should().Contain("script_hash_mismatch").And.Contain("UTF-8");
+        }
+        else
+            validation.ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
     [Fact]
     public void ScriptsCommand_Exposes_SourceBacked_Reads_And_Scoped_Authoring()
     {
