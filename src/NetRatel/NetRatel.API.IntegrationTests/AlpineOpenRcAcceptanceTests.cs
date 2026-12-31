@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NetRatel.API.Gateway;
 using NetRatel.API.Services;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
@@ -155,7 +156,8 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                     row.AgentId == first.Client.AgentId && row.EventType == "TokenIssued", ct));
                 if (scenario == Scenario.FileMove)
                 {
-                    await VerifyFileMoveAsync(admin, container, first.Client, ct);
+                    var files = scope.ServiceProvider.GetRequiredService<IAgentFileGatewaySessionRegistry>();
+                    await VerifyFileMoveAsync(admin, container, first, files, ct);
                     return;
                 }
                 if (scenario == Scenario.Sensors)
@@ -190,22 +192,19 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
         finally { root.Delete(recursive: true); }
     }
 
-    private static async Task VerifyFileMoveAsync(HttpClient admin, string container, ClientKey client, CancellationToken ct)
+    private static async Task VerifyFileMoveAsync(HttpClient admin, string container, ClientPresenceSnapshot presence,
+        IAgentFileGatewaySessionRegistry files, CancellationToken ct)
     {
+        var client = presence.Client;
         var route = $"/api/v2/agents/{client.TenantId}/{client.AgentId:D}/filesystem";
-        // Presence and the file gateway register independently. Only retry the read.
+        // Presence and the file gateway register independently. Wait for the enrolled epoch before dispatch.
         using var ready = CancellationTokenSource.CreateLinkedTokenSource(ct);
         ready.CancelAfter(TimeSpan.FromSeconds(30));
-        while (true)
-        {
-            using var roots = await admin.GetAsync(route + "/roots", ready.Token);
-            if (roots.StatusCode != HttpStatusCode.Conflict)
-            {
-                roots.EnsureSuccessStatusCode();
-                break;
-            }
-            await Task.Delay(500, ready.Token);
-        }
+        using var interval = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        GatewayFileGatewayAvailability? session;
+        while ((session = files.GetAvailability(client)) is null || session.ConnectionEpoch != presence.ConnectionEpoch)
+            await interval.WaitForNextTickAsync(ready.Token);
+        Assert.Contains("file-move-entry-v1", session.NegotiatedCapabilities);
 
         const string source = "/tmp/source.txt";
         const string destination = "/tmp/destination.txt";
